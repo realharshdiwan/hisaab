@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+dev-dist/
+coverage/
+.data/
+.playwright-cli/
+.aistudio/
+.antigravity/
+.DS_Store
+*.log
+.env*
+!.env.example
