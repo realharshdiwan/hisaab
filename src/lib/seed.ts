@@ -2,6 +2,12 @@ import type { LedgerState, Room } from '../types/ledger.ts';
 
 export const DEMO_ROOM_ID = 'room-indiranagar-4bhk';
 
+/**
+ * The demo room is intentionally public and read-only. This key lets every
+ * visitor open the seeded room without exposing any real group's invite key.
+ */
+export const DEMO_INVITE_KEY = 'hisaab-demo-readonly-invite-key-v1';
+
 export const DEMO_MEMBER_PINS: Record<string, string> = {
   'm-arjun': '1111',
   'm-rohan': '2222',
@@ -19,6 +25,7 @@ export function createSeedRoom(): Room {
     id: DEMO_ROOM_ID,
     name: 'Indiranagar 4BHK',
     groupType: 'flat',
+    ownerId: 'm-arjun',
     members: [
       { id: 'm-arjun', name: 'Arjun', upiId: 'arjun.sharma@okicici', hasPin: true },
       { id: 'm-rohan', name: 'Rohan', upiId: 'rohan.mehta@ybl', hasPin: true },

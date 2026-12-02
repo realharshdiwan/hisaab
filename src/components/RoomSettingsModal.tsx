@@ -1,5 +1,5 @@
-import { Check, Lock, Plus, RotateCcw, Share2, Trash2, Wand2, X } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Lock, Plus, Share2, Trash2, Wand2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { GROUP_TYPE_OPTIONS, generateSeatPin } from '../lib/onboarding.ts';
 import { createId } from '../lib/storage.ts';
 import { isValidUpiId } from '../lib/upi.ts';
@@ -30,7 +30,6 @@ interface RoomSettingsModalProps {
     currentPin?: string;
     newPin: string;
   }) => Promise<{ ok: boolean; error?: string }>;
-  onResetDemo: () => void;
 }
 
 type ModalMode = 'edit' | 'create';
@@ -55,10 +54,8 @@ export function RoomSettingsModal({
   onUpdateRoom,
   onCreateRoom,
   onSetMemberPin,
-  onResetDemo,
 }: RoomSettingsModalProps) {
   const [mode, setMode] = useState<ModalMode>('edit');
-  const [confirmReset, setConfirmReset] = useState(false);
 
   const memberIdsWithActivity = new Set<string>();
   for (const exp of activeRoom.expenses) {
@@ -88,6 +85,7 @@ export function RoomSettingsModal({
     }))
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const errorRef = useRef<HTMLParagraphElement | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [pinEditorOpen, setPinEditorOpen] = useState(false);
@@ -95,6 +93,12 @@ export function RoomSettingsModal({
   const [newPin, setNewPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinSavedMsg, setPinSavedMsg] = useState(false);
+
+  useEffect(() => {
+    if (errorMsg) {
+      errorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [errorMsg]);
 
   const claimedMember = claimedMemberId
     ? activeRoom.members.find((m) => m.id === claimedMemberId)
@@ -107,8 +111,22 @@ export function RoomSettingsModal({
       setGroupType('circle');
       setRoomName('');
       setDraftMembers([
-        { id: createId('m'), name: '', upiId: '', pin: '', isNew: true, hasActivity: false },
-        { id: createId('m'), name: '', upiId: '', pin: '', isNew: true, hasActivity: false },
+        {
+          id: createId('m'),
+          name: '',
+          upiId: '',
+          pin: generateSeatPin(),
+          isNew: true,
+          hasActivity: false,
+        },
+        {
+          id: createId('m'),
+          name: '',
+          upiId: '',
+          pin: generateSeatPin(),
+          isNew: true,
+          hasActivity: false,
+        },
       ]);
     } else {
       setGroupType(activeRoom.groupType ?? 'flat');
@@ -149,9 +167,7 @@ export function RoomSettingsModal({
         mode === 'create' || m.isNew
           ? {
               ...m,
-              pin: /^\d{4}$/.test(m.pin.trim())
-                ? m.pin.trim()
-                : generateSeatPin(),
+              pin: generateSeatPin(),
             }
           : m
       )
@@ -470,7 +486,7 @@ export function RoomSettingsModal({
                       className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-[#F6F6F3] px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#ECEAE4]"
                     >
                       <Wand2 className="h-3.5 w-3.5 text-[#666666]" aria-hidden="true" />
-                      <span>Auto-fill PINs</span>
+                      <span>Shuffle PINs</span>
                     </button>
                   )}
                   {draftMembers.length < 12 && (
@@ -568,7 +584,10 @@ export function RoomSettingsModal({
               </div>
               {mode === 'create' && (
                 <p className="text-[11px] text-[#666666]">
-                  Every member gets a 4-digit seat PIN so nobody else can approve or edit as them. You’ll sign in as Member #1.
+                  PINs are generated for you — tap Auto-fill PINs to change them.
+                  Every member gets a 4-digit seat PIN so nobody else can approve
+                  or edit as them. You’ll sign in as Member #1 and can share each
+                  PIN privately.
                 </p>
               )}
             </div>
@@ -673,50 +692,13 @@ export function RoomSettingsModal({
 
             {errorMsg && (
               <p
+                ref={errorRef}
                 role="alert"
                 className="rounded-xl bg-[#FEE2E2]/60 px-3.5 py-2.5 text-xs font-medium text-[#B91C1C]"
               >
                 {errorMsg}
               </p>
             )}
-
-            <div className="border-t border-[#E7E5DF] pt-3">
-              {confirmReset ? (
-                <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#FEE2E2]/50 p-3.5">
-                  <span className="text-xs font-medium text-[#B91C1C]">
-                    Reset the demo group back to default?
-                  </span>
-                  <div className="flex shrink-0 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmReset(false);
-                        onResetDemo();
-                      }}
-                      className="min-h-[38px] rounded-xl bg-[#B91C1C] px-3 py-1 text-xs font-semibold text-white"
-                    >
-                      Reset
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmReset(false)}
-                      className="min-h-[38px] rounded-xl bg-white px-3 py-1 text-xs font-medium text-[#111111]"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(true)}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-[#666666] hover:text-[#111111]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Reset Demo Group</span>
-                </button>
-              )}
-            </div>
           </div>
 
           <div className="border-t border-[#E7E5DF] bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">

@@ -95,6 +95,8 @@ export interface Room {
   id: string;
   name: string;
   groupType: GroupType;
+  /** Member id of the group owner. Missing on legacy rooms. */
+  ownerId?: string;
   members: Member[];
   expenses: Expense[];
   settlements: Settlement[];

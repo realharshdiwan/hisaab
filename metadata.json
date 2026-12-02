@@ -1,1 +1,6 @@
-{"name":"Hisaab — Flatmate Bill Splitter \u0026 UPI Ledger","description":"Zero-friction, offline-capable bill-splitting ledger for Indian flatmates with integer-paise math, itemized splits, and universal UPI settlement.","requestFramePermissions":[],"majorCapabilities":["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]}
+{
+  "name": "Hisaab — Flatmate Bill Splitter & UPI Ledger",
+  "description": "A shared bill-splitting ledger for Indian flatmates and trips with integer-paise math, itemized splits, and UPI settlement tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

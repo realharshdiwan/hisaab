@@ -22,14 +22,11 @@ import {
 import {
   createRemoteRoom,
   dispatchRoomAction,
-  fetchAllRooms,
   fetchRoomById,
-  resetDemoRoomRemote,
   subscribeToRoomSocket,
   verifyMemberPin,
 } from './lib/realtimeClient.ts';
-import { applyRoomAction } from './lib/roomEngine.ts';
-import { createInitialLedgerState, DEMO_ROOM_ID } from './lib/seed.ts';
+import { DEMO_INVITE_KEY, DEMO_ROOM_ID } from './lib/seed.ts';
 import {
   calculateMemberBalances,
   getPendingSettlementsForPair,
@@ -39,6 +36,7 @@ import {
   loadDeviceIdentity,
   localLedgerAdapter,
   saveDeviceIdentity,
+  type DeviceIdentityStore,
 } from './lib/storage.ts';
 import { formatWhatsAppSummary } from './lib/upi.ts';
 import type {
@@ -62,11 +60,39 @@ function getRoomIdFromUrl(): string | null {
   return params.get('room');
 }
 
-function syncRoomIdToUrl(roomId: string): void {
+function getInviteKeyFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('key');
+}
+
+function syncRoomIdToUrl(roomId: string, inviteKey?: string): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
   url.searchParams.set('room', roomId);
+  if (inviteKey) {
+    url.searchParams.set('key', inviteKey);
+  } else {
+    url.searchParams.delete('key');
+  }
   window.history.replaceState({}, '', url.toString());
+}
+
+function accessForRoom(
+  roomId: string,
+  identity: DeviceIdentityStore,
+  urlRoomId?: string | null,
+  urlKey?: string | null
+): { inviteKey?: string; seatToken?: string } {
+  const claimed = identity.claimedMemberByRoom[roomId];
+  const seatToken = claimed
+    ? identity.seatTokensByRoom[roomId]?.[claimed]
+    : undefined;
+  const inviteKey =
+    identity.inviteKeysByRoom[roomId] ??
+    (urlRoomId === roomId && urlKey ? urlKey : undefined) ??
+    (roomId === DEMO_ROOM_ID ? DEMO_INVITE_KEY : undefined);
+  return { inviteKey, seatToken };
 }
 
 export default function App() {
@@ -82,6 +108,7 @@ export default function App() {
   const [deviceIdentity, setDeviceIdentity] = useState(() =>
     loadDeviceIdentity()
   );
+  const [backendOffline, setBackendOffline] = useState(false);
   const [pinCache, setPinCache] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [expenseSheetOpen, setExpenseSheetOpen] = useState(false);
@@ -148,34 +175,93 @@ export default function App() {
 
     const hydrate = async () => {
       const urlRoomId = getRoomIdFromUrl();
-      const [remoteRooms, requestedRoom] = await Promise.all([
-        fetchAllRooms(),
-        urlRoomId ? fetchRoomById(urlRoomId) : Promise.resolve(null),
-      ]);
+      const urlKey = getInviteKeyFromUrl();
+      let identity = loadDeviceIdentity();
+      let identityChanged = false;
+
+      if (urlRoomId && urlKey && identity.inviteKeysByRoom[urlRoomId] !== urlKey) {
+        identity = {
+          ...identity,
+          inviteKeysByRoom: {
+            ...identity.inviteKeysByRoom,
+            [urlRoomId]: urlKey,
+          },
+        };
+        identityChanged = true;
+        saveDeviceIdentity(identity);
+        if (!cancelled) setDeviceIdentity(identity);
+      }
+
+      const local = localLedgerAdapter.loadState();
+      const roomIds = new Set(local.rooms.map((room) => room.id));
+      if (urlRoomId) roomIds.add(urlRoomId);
+      roomIds.add(DEMO_ROOM_ID);
+
+      const results = await Promise.all(
+        Array.from(roomIds).map(async (roomId) => ({
+          roomId,
+          result: await fetchRoomById(
+            roomId,
+            accessForRoom(roomId, identity, urlRoomId, urlKey)
+          ),
+        }))
+      );
       if (cancelled) return;
 
-      if (remoteRooms && remoteRooms.length > 0) {
-        setLedger((prev) => {
-          let rooms = remoteRooms;
-          if (requestedRoom && !rooms.some((r) => r.id === requestedRoom.id)) {
-            rooms = [requestedRoom, ...rooms];
-          }
-          const targetId =
-            urlRoomId && rooms.some((r) => r.id === urlRoomId)
-              ? urlRoomId
-              : rooms.some((r) => r.id === prev.activeRoomId)
-              ? prev.activeRoomId
-              : rooms[0].id;
+      const fetchedRooms: Room[] = [];
+      const nextInviteKeys = { ...identity.inviteKeysByRoom };
+      let firstError: string | null = null;
+      let anySuccess = false;
 
-          const next: LedgerState = {
-            ...prev,
-            rooms,
-            activeRoomId: targetId,
-          };
-          localLedgerAdapter.saveState(next);
-          return next;
-        });
+      for (const { roomId, result } of results) {
+        if (result.ok) {
+          anySuccess = true;
+          fetchedRooms.push(result.room);
+          if (
+            result.inviteKey &&
+            nextInviteKeys[roomId] !== result.inviteKey
+          ) {
+            nextInviteKeys[roomId] = result.inviteKey;
+            identityChanged = true;
+          }
+        } else if (roomId === urlRoomId && result.status !== 404) {
+          firstError = result.error;
+        }
       }
+
+      setBackendOffline(!anySuccess);
+      if (firstError) setActionError(firstError);
+
+      if (identityChanged) {
+        const nextIdentity: DeviceIdentityStore = {
+          ...identity,
+          inviteKeysByRoom: nextInviteKeys,
+        };
+        saveDeviceIdentity(nextIdentity);
+        if (!cancelled) setDeviceIdentity(nextIdentity);
+      }
+
+      if (fetchedRooms.length === 0) return;
+
+      setLedger((prev) => {
+        const byId = new Map(prev.rooms.map((room) => [room.id, room]));
+        for (const room of fetchedRooms) byId.set(room.id, room);
+        const rooms = Array.from(byId.values());
+        const targetId =
+          urlRoomId && byId.has(urlRoomId)
+            ? urlRoomId
+            : byId.has(prev.activeRoomId)
+            ? prev.activeRoomId
+            : rooms[0].id;
+
+        const next: LedgerState = {
+          ...prev,
+          rooms,
+          activeRoomId: targetId,
+        };
+        localLedgerAdapter.saveState(next);
+        return next;
+      });
     };
 
     void hydrate();
@@ -195,13 +281,6 @@ export default function App() {
       ledger.rooms.find((r) => r.id === ledger.activeRoomId) ?? ledger.rooms[0]
     );
   }, [ledger.rooms, ledger.activeRoomId]);
-
-  useEffect(() => {
-    if (!activeRoom?.id) return;
-    return subscribeToRoomSocket(activeRoom.id, (updatedRoom) => {
-      mergeServerRoom(updatedRoom);
-    });
-  }, [activeRoom?.id, mergeServerRoom]);
 
   const claimedMemberId = useMemo(() => {
     const claimed = deviceIdentity.claimedMemberByRoom[activeRoom.id];
@@ -228,6 +307,30 @@ export default function App() {
   }, [ledger.viewerByRoom, activeRoom, claimedMemberId]);
 
   const isPreviewOnly = !claimedMemberId || viewerId !== claimedMemberId;
+  const isDemoRoom = activeRoom.id === DEMO_ROOM_ID;
+
+  const activeInviteKey =
+    deviceIdentity.inviteKeysByRoom[activeRoom.id] ??
+    (isDemoRoom ? DEMO_INVITE_KEY : undefined);
+  const activeSeatToken = claimedMemberId
+    ? deviceIdentity.seatTokensByRoom[activeRoom.id]?.[claimedMemberId]
+    : undefined;
+
+  useEffect(() => {
+    if (!activeRoom?.id) return;
+    return subscribeToRoomSocket(
+      activeRoom.id,
+      { inviteKey: activeInviteKey, seatToken: activeSeatToken },
+      (updatedRoom) => {
+        mergeServerRoom(updatedRoom);
+      }
+    );
+  }, [
+    activeRoom?.id,
+    activeInviteKey,
+    activeSeatToken,
+    mergeServerRoom,
+  ]);
 
   const balances = useMemo(
     () =>
@@ -258,7 +361,9 @@ export default function App() {
     const payloadWithAuth: RoomActionPayload = {
       ...action,
       seatToken: action.seatToken ?? seatToken,
-      ...('pin' in action ? { pin: action.pin ?? cachedPin } : {}),
+      ...(action.type !== 'member:set_pin' && cachedPin
+        ? { pin: cachedPin }
+        : {}),
     } as RoomActionPayload;
 
     const remoteRes = await dispatchRoomAction(activeRoom.id, payloadWithAuth);
@@ -276,6 +381,7 @@ export default function App() {
         };
         delete nextRoomTokens[action.actorId];
         return {
+          ...prev,
           claimedMemberByRoom: nextClaimed,
           seatTokensByRoom: {
             ...prev.seatTokensByRoom,
@@ -283,16 +389,6 @@ export default function App() {
           },
         };
       });
-    }
-
-    if (remoteRes.status === 0) {
-      const localRes = applyRoomAction(activeRoom, payloadWithAuth);
-      if (localRes.ok) {
-        mergeServerRoom(localRes.room);
-        return { ok: true };
-      }
-      setActionError(localRes.error);
-      return { ok: false, error: localRes.error };
     }
 
     setActionError(remoteRes.error);
@@ -320,8 +416,20 @@ export default function App() {
   ): Promise<{ ok: boolean; error?: string }> => {
     const member = activeRoom.members.find((m) => m.id === memberId);
     if (!member) return { ok: false, error: 'Member not found.' };
+    if (!activeInviteKey) {
+      return {
+        ok: false,
+        error:
+          'Open the group invite link first so this device can verify your seat.',
+      };
+    }
 
-    const check = await verifyMemberPin(activeRoom.id, memberId, pin);
+    const check = await verifyMemberPin(
+      activeRoom.id,
+      memberId,
+      pin,
+      activeInviteKey
+    );
     if (!check.valid || !check.seatToken) {
       return { ok: false, error: check.error ?? 'Incorrect 4-digit PIN.' };
     }
@@ -332,6 +440,7 @@ export default function App() {
     }));
 
     updateDeviceIdentity((prev) => ({
+      ...prev,
       claimedMemberByRoom: {
         ...prev.claimedMemberByRoom,
         [activeRoom.id]: memberId,
@@ -389,6 +498,12 @@ export default function App() {
 
   const handleUpdateMemberUpi = async (memberId: string, upiId: string) => {
     if (!claimedMemberId) return;
+    if (memberId !== claimedMemberId) {
+      setActionError(
+        'You can only change your own UPI ID. Ask the other person to update theirs from their seat.'
+      );
+      return;
+    }
     await runAction({
       type: 'member:update_upi',
       actorId: claimedMemberId,
@@ -480,24 +595,33 @@ export default function App() {
     const summaryText = formatWhatsAppSummary(activeRoom, transfers);
     try {
       await navigator.clipboard.writeText(summaryText);
+      setCopiedWhatsApp(true);
+      window.setTimeout(() => setCopiedWhatsApp(false), 2200);
     } catch {
-      // Clipboard fallback ignored
+      setActionError(
+        'Could not copy the summary. Your browser may block clipboard access here.'
+      );
     }
-    setCopiedWhatsApp(true);
-    window.setTimeout(() => setCopiedWhatsApp(false), 2200);
   };
 
   const handleShareLink = async () => {
+    if (!activeInviteKey) {
+      setActionError(
+        'Invite link is unavailable. Reconnect and reopen the group, then try again.'
+      );
+      return;
+    }
     const url = new URL(window.location.href);
     url.searchParams.set('room', activeRoom.id);
+    url.searchParams.set('key', activeInviteKey);
     const shareUrl = url.toString();
     try {
       await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2200);
     } catch {
-      // Clipboard fallback ignored
+      setActionError('Could not copy the link. Select and copy it manually.');
     }
-    setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 2200);
   };
 
   const handleUpdateRoom = async (updated: {
@@ -508,6 +632,13 @@ export default function App() {
   }): Promise<{ ok: boolean; error?: string }> => {
     if (!claimedMemberId) {
       return { ok: false, error: 'Unlock your seat first to edit group settings.' };
+    }
+    const ownerId = activeRoom.ownerId ?? activeRoom.members[0]?.id;
+    if (ownerId !== claimedMemberId) {
+      return {
+        ok: false,
+        error: 'Only the group owner can change group settings or members.',
+      };
     }
     const res = await runAction({
       type: 'room:update',
@@ -561,6 +692,7 @@ export default function App() {
     }));
 
     updateDeviceIdentity((prev) => ({
+      ...prev,
       claimedMemberByRoom: {
         ...prev.claimedMemberByRoom,
         [newRoom.id]: creatorId,
@@ -570,6 +702,10 @@ export default function App() {
         [newRoom.id]: {
           [creatorId]: remote.seatToken,
         },
+      },
+      inviteKeysByRoom: {
+        ...prev.inviteKeysByRoom,
+        [newRoom.id]: remote.inviteKey,
       },
     }));
 
@@ -586,19 +722,39 @@ export default function App() {
       return next;
     });
     markOnboardingCompleted();
-    syncRoomIdToUrl(newRoom.id);
+    syncRoomIdToUrl(newRoom.id, remote.inviteKey);
     setRoomSettingsOpen(false);
     setOnboardingStep(null);
     return { ok: true };
   };
 
   const handleSelectRoom = async (roomId: string) => {
-    syncRoomIdToUrl(roomId);
-    const remote = await fetchRoomById(roomId);
+    const res = await fetchRoomById(
+      roomId,
+      accessForRoom(roomId, deviceIdentity)
+    );
+    if (!res.ok) {
+      setActionError(res.error);
+      return;
+    }
+    const remote = res.room;
+    if (res.inviteKey) {
+      updateDeviceIdentity((prev) => ({
+        ...prev,
+        inviteKeysByRoom: {
+          ...prev.inviteKeysByRoom,
+          [roomId]: res.inviteKey!,
+        },
+      }));
+    }
+    syncRoomIdToUrl(
+      roomId,
+      deviceIdentity.inviteKeysByRoom[roomId] ??
+        res.inviteKey ??
+        (roomId === DEMO_ROOM_ID ? DEMO_INVITE_KEY : undefined)
+    );
     setLedger((prev) => {
-      const rooms = remote
-        ? prev.rooms.map((r) => (r.id === remote.id ? remote : r))
-        : prev.rooms;
+      const rooms = prev.rooms.map((r) => (r.id === remote.id ? remote : r));
       const next: LedgerState = {
         ...prev,
         rooms,
@@ -634,29 +790,6 @@ export default function App() {
     }));
     mergeServerRoom(res.room);
     return { ok: true };
-  };
-
-  const handleResetDemo = async () => {
-    const resetRoom = await resetDemoRoomRemote();
-    const fresh = createInitialLedgerState();
-    if (resetRoom) {
-      fresh.rooms = [resetRoom];
-    }
-    updateDeviceIdentity((prev) => {
-      const nextClaimed = { ...prev.claimedMemberByRoom };
-      delete nextClaimed[fresh.activeRoomId];
-      const nextTokens = { ...prev.seatTokensByRoom };
-      delete nextTokens[fresh.activeRoomId];
-      return {
-        claimedMemberByRoom: nextClaimed,
-        seatTokensByRoom: nextTokens,
-      };
-    });
-    setPinCache({});
-    localLedgerAdapter.saveState(fresh);
-    setLedger(fresh);
-    syncRoomIdToUrl(fresh.activeRoomId);
-    setRoomSettingsOpen(false);
   };
 
   const settleFromMember = settleModalState
@@ -720,6 +853,10 @@ export default function App() {
     : undefined;
 
   const handlePrimaryCtaClick = () => {
+    if (isDemoRoom) {
+      setOnboardingStep('create-group');
+      return;
+    }
     if (!claimedMemberId) {
       setSeatSwitcherOpen(true);
       return;
@@ -731,7 +868,9 @@ export default function App() {
     setExpenseSheetOpen(true);
   };
 
-  const addExpenseLabel = !claimedMemberId
+  const addExpenseLabel = isDemoRoom
+    ? 'Read-only demo — start your own group'
+    : !claimedMemberId
     ? 'Unlock seat to add expenses'
     : isPreviewOnly && claimedMemberObj
     ? `Switch to ${claimedMemberObj.name} & Add Expense`
@@ -752,7 +891,8 @@ export default function App() {
   );
 
   const showSetupChecklist = Boolean(
-    claimedMemberObj &&
+    !isDemoRoom &&
+      claimedMemberObj &&
       !isPreviewOnly &&
       activeRoom.expenses.length === 0 &&
       !dismissedChecklistRooms[activeRoom.id]
@@ -779,6 +919,16 @@ export default function App() {
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-24 pt-5 sm:px-6 lg:pb-12">
           <div className="space-y-4">
             <OfflineIndicator />
+
+            {backendOffline && (
+              <div
+                role="status"
+                className="rounded-xl border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-2 text-xs font-medium text-[#92400E]"
+              >
+                Can’t reach the Hisaab server. You can browse the last synced
+                group, but changes need a connection.
+              </div>
+            )}
 
             {actionError && (
               <div
@@ -937,7 +1087,6 @@ export default function App() {
             fromMember={settleFromMember}
             toMember={settleToMember}
             onClose={() => setSettleModalState(null)}
-            onUpdateMemberUpi={handleUpdateMemberUpi}
             onSubmitSettlement={handleSubmitSettleModal}
           />
         )}
@@ -983,7 +1132,6 @@ export default function App() {
           onUpdateRoom={handleUpdateRoom}
           onCreateRoom={handleCreateRoom}
           onSetMemberPin={handleSetMemberPin}
-          onResetDemo={handleResetDemo}
         />
       )}
 

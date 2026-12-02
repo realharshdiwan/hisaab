@@ -417,12 +417,30 @@ export function AddExpenseSheet({
     });
   };
 
+  const hasDraft =
+    title.trim().length > 0 ||
+    quickAmountStr.trim().length > 0 ||
+    feeAmountStr.trim().length > 0 ||
+    draftItems.some(
+      (item) => item.name.trim().length > 0 || item.amountStr.trim().length > 0
+    );
+
+  const requestClose = () => {
+    if (
+      hasDraft &&
+      !window.confirm('Discard this expense draft? Your changes will be lost.')
+    ) {
+      return;
+    }
+    onClose();
+  };
+
   return (
     <div
       className="animate-backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="presentation"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
@@ -444,7 +462,7 @@ export function AddExpenseSheet({
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="Close expense sheet"
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#666666] transition-colors hover:bg-[#F6F6F3] hover:text-[#111111]"
           >

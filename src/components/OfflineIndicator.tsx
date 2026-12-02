@@ -33,7 +33,7 @@ export function OfflineIndicator() {
       className="flex items-center justify-center gap-2 rounded-xl border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-2 text-xs font-medium text-[#92400E]"
     >
       <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>Offline mode — changes stay cached on this device.</span>
+      <span>Offline — showing last synced data. Reconnect to make changes.</span>
     </div>
   );
 }

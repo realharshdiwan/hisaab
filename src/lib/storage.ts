@@ -8,6 +8,19 @@ const LOCAL_SYNC_EVENT = 'hisaab:ledger-sync';
 export interface DeviceIdentityStore {
   claimedMemberByRoom: Record<string, string>;
   seatTokensByRoom: Record<string, Record<string, string>>;
+  /**
+   * Invite keys let this device re-open a room after the URL no longer carries
+   * the key. They are secrets and stay on this device only.
+   */
+  inviteKeysByRoom: Record<string, string>;
+}
+
+function emptyDeviceIdentity(): DeviceIdentityStore {
+  return {
+    claimedMemberByRoom: {},
+    seatTokensByRoom: {},
+    inviteKeysByRoom: {},
+  };
 }
 
 function isValidLedgerState(data: unknown): data is LedgerState {
@@ -24,7 +37,7 @@ function isValidLedgerState(data: unknown): data is LedgerState {
 
 export function loadDeviceIdentity(): DeviceIdentityStore {
   if (typeof window === 'undefined') {
-    return { claimedMemberByRoom: {}, seatTokensByRoom: {} };
+    return emptyDeviceIdentity();
   }
   try {
     const raw = window.localStorage.getItem(DEVICE_KEY);
@@ -42,13 +55,18 @@ export function loadDeviceIdentity(): DeviceIdentityStore {
             typeof parsed.seatTokensByRoom === 'object'
               ? parsed.seatTokensByRoom
               : {},
+          inviteKeysByRoom:
+            parsed.inviteKeysByRoom &&
+            typeof parsed.inviteKeysByRoom === 'object'
+              ? parsed.inviteKeysByRoom
+              : {},
         };
       }
     }
   } catch {
     // Ignore storage read errors
   }
-  return { claimedMemberByRoom: {}, seatTokensByRoom: {} };
+  return emptyDeviceIdentity();
 }
 
 export function saveDeviceIdentity(store: DeviceIdentityStore): void {

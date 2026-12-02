@@ -9,6 +9,8 @@ import { isValidUpiId } from './upi.ts';
 import type {
   AuditLog,
   Expense,
+  FeeSplitMode,
+  LineItem,
   Member,
   Room,
   RoomActionPayload,
@@ -26,11 +28,37 @@ export interface EngineError {
   error: string;
 }
 
+const MAX_AUDIT_LOGS = 500;
+const MAX_TITLE_LENGTH = 100;
+const MAX_MEMBER_NAME_LENGTH = 40;
+const MAX_ROOM_NAME_LENGTH = 60;
+const MAX_LINE_ITEMS = 50;
+
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
   }
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function appendLog(room: Room, log: AuditLog): AuditLog[] {
+  return [log, ...room.auditLogs].slice(0, MAX_AUDIT_LOGS);
+}
+
+function ownerIdOf(room: Room): string | undefined {
+  return room.ownerId ?? room.members[0]?.id;
+}
+
+function isOwner(room: Room, actorId: string): boolean {
+  return ownerIdOf(room) === actorId;
+}
+
+function canManageExpense(
+  room: Room,
+  actorId: string,
+  expense: Expense
+): boolean {
+  return isOwner(room, actorId) || expense.createdBy === actorId;
 }
 
 export function applyRoomAction(
@@ -54,6 +82,16 @@ export function applyRoomAction(
       if (!cleanTitle) {
         return { ok: false, status: 400, error: 'Expense title is required.' };
       }
+      if (cleanTitle.length > MAX_TITLE_LENGTH) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Expense title must be ${MAX_TITLE_LENGTH} characters or fewer.`,
+        };
+      }
+      if (data.mode !== 'quick' && data.mode !== 'itemized') {
+        return { ok: false, status: 400, error: 'Invalid expense mode.' };
+      }
       if (!Number.isInteger(data.totalPaise) || data.totalPaise <= 0) {
         return {
           ok: false,
@@ -65,7 +103,9 @@ export function applyRoomAction(
       if (!memberIds.has(data.paidBy)) {
         return { ok: false, status: 400, error: 'Invalid payer selected.' };
       }
-      const validSharedBy = data.sharedBy.filter((id) => memberIds.has(id));
+      const validSharedBy = Array.from(
+        new Set(data.sharedBy.filter((id) => memberIds.has(id)))
+      );
       if (validSharedBy.length === 0) {
         return {
           ok: false,
@@ -75,6 +115,9 @@ export function applyRoomAction(
       }
 
       const splitMethod = data.splitMethod ?? 'equal';
+      if (!['equal', 'exact', 'shares'].includes(splitMethod)) {
+        return { ok: false, status: 400, error: 'Invalid split method.' };
+      }
       let cleanedCustomSplits: Record<string, number> | undefined;
       let cleanedWeights: Record<string, number> | undefined;
 
@@ -118,10 +161,93 @@ export function applyRoomAction(
         }
       }
 
+      let cleanedLineItems: LineItem[] | undefined;
+      let cleanFeePaise: number | undefined;
+      let cleanFeeSplitMode: FeeSplitMode | undefined;
+
+      if (data.mode === 'itemized') {
+        const rawItems = data.lineItems ?? [];
+        if (rawItems.length === 0) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'Add at least one bill item.',
+          };
+        }
+        if (rawItems.length > MAX_LINE_ITEMS) {
+          return {
+            ok: false,
+            status: 400,
+            error: `A bill can have at most ${MAX_LINE_ITEMS} items.`,
+          };
+        }
+        cleanedLineItems = [];
+        let itemSum = 0;
+        for (const item of rawItems) {
+          const itemName = item.name.trim();
+          if (!itemName) {
+            return { ok: false, status: 400, error: 'Every item needs a name.' };
+          }
+          if (itemName.length > 80) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'Item names must be 80 characters or fewer.',
+            };
+          }
+          if (!Number.isInteger(item.amountPaise) || item.amountPaise <= 0) {
+            return {
+              ok: false,
+              status: 400,
+              error: `Enter a valid price for "${itemName}".`,
+            };
+          }
+          const itemSharedBy = Array.from(
+            new Set(item.sharedBy.filter((id) => memberIds.has(id)))
+          );
+          if (itemSharedBy.length === 0) {
+            return {
+              ok: false,
+              status: 400,
+              error: `Select at least one member for "${itemName}".`,
+            };
+          }
+          itemSum += item.amountPaise;
+          cleanedLineItems.push({
+            id: item.id || makeId('li'),
+            name: itemName,
+            amountPaise: item.amountPaise,
+            sharedBy: itemSharedBy,
+          });
+        }
+        const fee = data.feePaise ?? 0;
+        if (!Number.isInteger(fee) || fee < 0) {
+          return { ok: false, status: 400, error: 'Invalid fee amount.' };
+        }
+        if (itemSum + fee !== data.totalPaise) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Item total (${formatINR(
+              itemSum + fee
+            )}) must match the bill total (${formatINR(data.totalPaise)}).`,
+          };
+        }
+        cleanFeePaise = fee;
+        cleanFeeSplitMode = data.feeSplitMode ?? 'proportional';
+      }
+
       if (data.id) {
         const previous = room.expenses.find((e) => e.id === data.id);
         if (!previous) {
           return { ok: false, status: 404, error: 'Expense not found.' };
+        }
+        if (!canManageExpense(room, actor.id, previous)) {
+          return {
+            ok: false,
+            status: 403,
+            error: 'Only the person who added this bill or the group owner can edit it.',
+          };
         }
         const updatedExpense: Expense = {
           id: data.id,
@@ -134,9 +260,9 @@ export function applyRoomAction(
           sharedBy: validSharedBy,
           customSplitsPaise: cleanedCustomSplits,
           splitWeights: cleanedWeights,
-          lineItems: data.lineItems,
-          feePaise: data.feePaise,
-          feeSplitMode: data.feeSplitMode,
+          lineItems: cleanedLineItems,
+          feePaise: cleanFeePaise,
+          feeSplitMode: cleanFeeSplitMode,
           createdAt: previous.createdAt,
           updatedAt: nowIso,
           createdBy: previous.createdBy,
@@ -168,7 +294,7 @@ export function applyRoomAction(
             expenses: room.expenses.map((e) =>
               e.id === data.id ? updatedExpense : e
             ),
-            auditLogs: [log, ...room.auditLogs],
+            auditLogs: appendLog(room, log),
             updatedAt: nowIso,
           },
         };
@@ -185,9 +311,9 @@ export function applyRoomAction(
         sharedBy: validSharedBy,
         customSplitsPaise: cleanedCustomSplits,
         splitWeights: cleanedWeights,
-        lineItems: data.lineItems,
-        feePaise: data.feePaise,
-        feeSplitMode: data.feeSplitMode,
+        lineItems: cleanedLineItems,
+        feePaise: cleanFeePaise,
+        feeSplitMode: cleanFeeSplitMode,
         createdAt: nowIso,
         createdBy: actor.id,
       };
@@ -209,7 +335,7 @@ export function applyRoomAction(
         room: {
           ...room,
           expenses: [newExpense, ...room.expenses],
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -219,6 +345,14 @@ export function applyRoomAction(
       const target = room.expenses.find((e) => e.id === action.expenseId);
       if (!target) {
         return { ok: true, room };
+      }
+      if (!canManageExpense(room, actor.id, target)) {
+        return {
+          ok: false,
+          status: 403,
+          error:
+            'Only the person who added this bill or the group owner can delete it.',
+        };
       }
       const log: AuditLog = {
         id: makeId('log'),
@@ -236,7 +370,7 @@ export function applyRoomAction(
         room: {
           ...room,
           expenses: room.expenses.filter((e) => e.id !== action.expenseId),
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -336,7 +470,7 @@ export function applyRoomAction(
         room: {
           ...room,
           settlements: [settlement, ...room.settlements],
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -432,7 +566,7 @@ export function applyRoomAction(
         room: {
           ...room,
           settlements: [settlement, ...room.settlements],
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -491,7 +625,7 @@ export function applyRoomAction(
                 }
               : s
           ),
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -553,7 +687,7 @@ export function applyRoomAction(
                 }
               : s
           ),
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -586,13 +720,20 @@ export function applyRoomAction(
         ok: true,
         room: {
           ...room,
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
     }
 
     case 'member:update_upi': {
+      if (action.actorId !== action.memberId) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'You can only update your own UPI ID.',
+        };
+      }
       const target = room.members.find((m) => m.id === action.memberId);
       if (!target) {
         return { ok: false, status: 404, error: 'Member not found.' };
@@ -621,7 +762,7 @@ export function applyRoomAction(
               ? { ...m, upiId: cleanedUpi || undefined }
               : m
           ),
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -669,16 +810,33 @@ export function applyRoomAction(
               ? { ...m, avatarUrl: rawAvatar || undefined }
               : m
           ),
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
     }
 
     case 'room:update': {
+      if (!isOwner(room, actor.id)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Only the group owner can change group settings or members.',
+        };
+      }
       const cleanName = action.name.trim();
       if (!cleanName) {
         return { ok: false, status: 400, error: 'Group name is required.' };
+      }
+      if (cleanName.length > MAX_ROOM_NAME_LENGTH) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Group name must be ${MAX_ROOM_NAME_LENGTH} characters or fewer.`,
+        };
+      }
+      if (!['flat', 'trip', 'circle', 'dinner'].includes(action.groupType)) {
+        return { ok: false, status: 400, error: 'Invalid group type.' };
       }
       if (action.members.length < 2 || action.members.length > 12) {
         return {
@@ -702,6 +860,14 @@ export function applyRoomAction(
       }
 
       const nextIds = new Set(action.members.map((m) => m.id));
+      const ownerId = ownerIdOf(room);
+      if (ownerId && !nextIds.has(ownerId)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'The group owner cannot be removed from the group.',
+        };
+      }
       for (const activeId of activeIds) {
         if (!nextIds.has(activeId)) {
           const missingName =
@@ -718,7 +884,16 @@ export function applyRoomAction(
       const newPins = action.newMemberPins ?? {};
       const cleanedMembers: Member[] = [];
       const seenNames = new Set<string>();
+      const seenIds = new Set<string>();
       for (const m of action.members) {
+        if (seenIds.has(m.id)) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'Every member must have a unique id.',
+          };
+        }
+        seenIds.add(m.id);
         const name = m.name.trim();
         const upi = m.upiId?.trim();
         if (!name) {
@@ -726,6 +901,13 @@ export function applyRoomAction(
             ok: false,
             status: 400,
             error: 'Every member must have a name.',
+          };
+        }
+        if (name.length > MAX_MEMBER_NAME_LENGTH) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Member names must be ${MAX_MEMBER_NAME_LENGTH} characters or fewer.`,
           };
         }
         const nameKey = name.toLowerCase();
@@ -783,8 +965,9 @@ export function applyRoomAction(
           ...room,
           name: cleanName,
           groupType: action.groupType,
+          ownerId: ownerIdOf(room),
           members: cleanedMembers,
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };
@@ -825,7 +1008,7 @@ export function applyRoomAction(
           members: room.members.map((m) =>
             m.id === target.id ? { ...m, hasPin: true } : m
           ),
-          auditLogs: [log, ...room.auditLogs],
+          auditLogs: appendLog(room, log),
           updatedAt: nowIso,
         },
       };

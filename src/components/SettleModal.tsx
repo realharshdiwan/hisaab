@@ -3,7 +3,6 @@ import {
   ChevronDown,
   Copy,
   ExternalLink,
-  Pencil,
   QrCode,
   X,
 } from 'lucide-react';
@@ -26,7 +25,6 @@ interface SettleModalProps {
   fromMember: Member;
   toMember: Member;
   onClose: () => void;
-  onUpdateMemberUpi: (memberId: string, upiId: string) => void;
   onSubmitSettlement: (payload: {
     amountPaise: number;
     method: SettlementMethod;
@@ -48,7 +46,6 @@ export function SettleModal({
   fromMember,
   toMember,
   onClose,
-  onUpdateMemberUpi,
   onSubmitSettlement,
 }: SettleModalProps) {
   const [amountStr, setAmountStr] = useState(
@@ -58,9 +55,6 @@ export function SettleModal({
   const [referenceNote, setReferenceNote] = useState('');
   const [amountError, setAmountError] = useState<string | null>(null);
 
-  const [editingUpi, setEditingUpi] = useState(!toMember.upiId);
-  const [upiDraft, setUpiDraft] = useState(toMember.upiId ?? '');
-  const [upiError, setUpiError] = useState<string | null>(null);
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [showQrFallback, setShowQrFallback] = useState(false);
   const [launchedApp, setLaunchedApp] = useState<string | null>(null);
@@ -84,24 +78,6 @@ export function SettleModal({
 
   const upiUri = upiParams ? buildUpiUri(upiParams) : '';
 
-  const handleSaveUpi = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = upiDraft.trim();
-    if (!cleaned) {
-      setUpiError('Enter a UPI ID like name@okicici or 9876543210@ybl.');
-      return;
-    }
-    if (!isValidUpiId(cleaned)) {
-      setUpiError(
-        'Invalid UPI ID format. Expected something like arjun@okicici.'
-      );
-      return;
-    }
-    setUpiError(null);
-    onUpdateMemberUpi(toMember.id, cleaned);
-    setEditingUpi(false);
-  };
-
   const handleCopyUpi = async () => {
     if (!savedUpi) return;
     try {
@@ -109,7 +85,7 @@ export function SettleModal({
       setCopiedUpi(true);
       window.setTimeout(() => setCopiedUpi(false), 2000);
     } catch {
-      // Clipboard fallback ignored
+      // Leave the label unchanged when the clipboard is blocked.
     }
   };
 
@@ -266,62 +242,17 @@ export function SettleModal({
                 ))}
               </div>
             </div>
-          ) : editingUpi || !hasValidSavedUpi ? (
-            <form
-              onSubmit={handleSaveUpi}
-              className="space-y-3 rounded-2xl bg-[#F6F6F3] p-4"
-            >
-              <div>
-                <label
-                  htmlFor="inline-upi-input"
-                  className="block text-xs font-semibold text-[#111111]"
-                >
-                  {toMember.name}&rsquo;s UPI ID
-                </label>
-                <p className="mt-0.5 text-xs text-[#666666]">
-                  Save {toMember.name}&rsquo;s UPI ID once to open GPay, PhonePe, Paytm, or BHIM with amount prefilled.
-                </p>
-                <input
-                  id="inline-upi-input"
-                  type="text"
-                  placeholder="e.g., kabir@okicici or 9876543210@ybl"
-                  value={upiDraft}
-                  onChange={(e) => {
-                    setUpiError(null);
-                    setUpiDraft(e.target.value);
-                  }}
-                  className="font-mono-nums mt-2.5 min-h-[44px] w-full rounded-xl bg-white px-3.5 py-2 text-sm text-[#111111] placeholder:text-[#999999] focus:outline-none focus:ring-2 focus:ring-[#111111]"
-                />
-              </div>
-
-              {upiError && (
-                <p role="alert" className="text-xs font-medium text-[#B91C1C]">
-                  {upiError}
-                </p>
-              )}
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  className="min-h-[44px] flex-1 rounded-xl bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-[#262626]"
-                >
-                  Save UPI ID
-                </button>
-                {hasValidSavedUpi && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUpiDraft(savedUpi);
-                      setUpiError(null);
-                      setEditingUpi(false);
-                    }}
-                    className="min-h-[44px] rounded-xl bg-white px-4 py-2 text-xs font-medium text-[#111111] hover:bg-[#ECEAE4]"
-                  >
-                    Cancel
-                  </button>
-                )}
-              </div>
-            </form>
+          ) : !hasValidSavedUpi ? (
+            <div className="space-y-2 rounded-2xl bg-[#F6F6F3] p-4">
+              <p className="text-xs font-semibold text-[#111111]">
+                {toMember.name} hasn’t added a UPI ID yet
+              </p>
+              <p className="text-xs text-[#666666]">
+                Ask {toMember.name} to unlock their seat and add their UPI ID.
+                For privacy, only they can change it. You can still record a
+                cash payment below.
+              </p>
+            </div>
           ) : (
             <div className="space-y-3.5">
               {/* Mobile App-First Payment App Redirect */}
@@ -400,17 +331,6 @@ export function SettleModal({
                         <span>Copy</span>
                       </>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUpiDraft(savedUpi);
-                      setEditingUpi(true);
-                    }}
-                    aria-label={`Edit ${toMember.name}'s UPI ID`}
-                    className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl bg-white text-[#666666] hover:bg-[#ECEAE4] hover:text-[#111111]"
-                  >
-                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>

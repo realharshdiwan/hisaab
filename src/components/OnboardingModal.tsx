@@ -75,8 +75,8 @@ export function OnboardingModal({
   const [roomName, setRoomName] = useState('');
   const [creatorName, setCreatorName] = useState('');
   const [creatorUpi, setCreatorUpi] = useState('');
-  const [creatorPin, setCreatorPin] = useState('');
-  const [showCreatorPin, setShowCreatorPin] = useState(false);
+  const [creatorPin, setCreatorPin] = useState(() => generateSeatPin());
+  const [showCreatorPin, setShowCreatorPin] = useState(true);
   const [creatorAvatar, setCreatorAvatar] = useState<string | undefined>(
     undefined
   );
@@ -544,12 +544,25 @@ export function OnboardingModal({
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="onboard-your-pin"
-                      className="block text-[11px] font-medium text-[#666666]"
-                    >
-                      Your 4-digit Seat PIN
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="onboard-your-pin"
+                        className="block text-[11px] font-medium text-[#666666]"
+                      >
+                        Your 4-digit Seat PIN
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormError(null);
+                          setCreatorPin(generateSeatPin());
+                          setShowCreatorPin(true);
+                        }}
+                        className="text-[11px] font-semibold text-[#111111] underline decoration-[#111111]/30 underline-offset-2 hover:decoration-[#111111]"
+                      >
+                        Generate
+                      </button>
+                    </div>
                     <div className="relative mt-1">
                       <input
                         id="onboard-your-pin"

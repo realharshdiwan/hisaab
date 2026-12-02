@@ -10,6 +10,7 @@ export interface ApiErrorResult {
 export interface ApiRoomResult {
   ok: true;
   room: Room;
+  inviteKey?: string;
 }
 
 export interface ApiCreateRoomResult {
@@ -17,27 +18,62 @@ export interface ApiCreateRoomResult {
   room: Room;
   creatorMemberId: string;
   seatToken: string;
+  seatTokenExpiresAt?: number;
+  inviteKey: string;
 }
 
-export async function fetchAllRooms(): Promise<Room[] | null> {
+export interface RoomAccess {
+  inviteKey?: string;
+  seatToken?: string;
+}
+
+function accessHeaders(access?: RoomAccess): HeadersInit {
+  return access?.seatToken ? { 'x-seat-token': access.seatToken } : {};
+}
+
+function roomQuery(access?: RoomAccess): string {
+  if (!access?.inviteKey) return '';
+  return `?key=${encodeURIComponent(access.inviteKey)}`;
+}
+
+async function readJson<T>(res: Response): Promise<T | null> {
   try {
-    const res = await fetch('/api/rooms');
-    if (!res.ok) return null;
-    const data = (await res.json()) as { rooms?: Room[] };
-    return Array.isArray(data.rooms) ? data.rooms : null;
+    return (await res.json()) as T;
   } catch {
     return null;
   }
 }
 
-export async function fetchRoomById(roomId: string): Promise<Room | null> {
+export async function fetchRoomById(
+  roomId: string,
+  access?: RoomAccess
+): Promise<ApiRoomResult | ApiErrorResult> {
   try {
-    const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}`);
-    if (!res.ok) return null;
-    const data = (await res.json()) as { room?: Room };
-    return data.room ?? null;
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomId)}${roomQuery(access)}`,
+      { headers: accessHeaders(access) }
+    );
+    const data = await readJson<{
+      room?: Room;
+      inviteKey?: string;
+      error?: string;
+      code?: string;
+    }>(res);
+    if (!res.ok || !data?.room) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error ?? 'Could not open this group.',
+        code: data?.code,
+      };
+    }
+    return { ok: true, room: data.room, inviteKey: data.inviteKey };
   } catch {
-    return null;
+    return {
+      ok: false,
+      status: 0,
+      error: 'Unable to reach server. Check your connection.',
+    };
   }
 }
 
@@ -58,17 +94,19 @@ export async function createRemoteRoom(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const data = (await res.json()) as {
+    const data = await readJson<{
       room?: Room;
       creatorMemberId?: string;
       seatToken?: string;
+      seatTokenExpiresAt?: number;
+      inviteKey?: string;
       error?: string;
-    };
-    if (!res.ok || !data.room) {
+    }>(res);
+    if (!res.ok || !data?.room || !data.inviteKey) {
       return {
         ok: false,
         status: res.status,
-        error: data.error ?? 'Failed to create group.',
+        error: data?.error ?? 'Failed to create group.',
       };
     }
     return {
@@ -76,6 +114,8 @@ export async function createRemoteRoom(payload: {
       room: data.room,
       creatorMemberId: data.creatorMemberId ?? data.room.members[0].id,
       seatToken: data.seatToken ?? '',
+      seatTokenExpiresAt: data.seatTokenExpiresAt,
+      inviteKey: data.inviteKey,
     };
   } catch {
     return {
@@ -96,17 +136,17 @@ export async function dispatchRoomAction(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(action),
     });
-    const data = (await res.json()) as {
+    const data = await readJson<{
       room?: Room;
       error?: string;
       code?: string;
-    };
-    if (!res.ok || !data.room) {
+    }>(res);
+    if (!res.ok || !data?.room) {
       return {
         ok: false,
         status: res.status,
-        error: data.error ?? 'Action could not be saved.',
-        code: data.code,
+        error: data?.error ?? 'Action could not be saved.',
+        code: data?.code,
       };
     }
     return { ok: true, room: data.room };
@@ -114,7 +154,7 @@ export async function dispatchRoomAction(
     return {
       ok: false,
       status: 0,
-      error: 'Network unavailable. Could not sync action.',
+      error: 'You are offline. Reconnect to make changes.',
     };
   }
 }
@@ -122,45 +162,58 @@ export async function dispatchRoomAction(
 export async function verifyMemberPin(
   roomId: string,
   memberId: string,
-  pin: string
-): Promise<{ valid: boolean; seatToken?: string; error?: string }> {
+  pin: string,
+  inviteKey: string
+): Promise<{
+  valid: boolean;
+  seatToken?: string;
+  expiresAt?: number;
+  error?: string;
+}> {
   try {
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(roomId)}/verify-pin`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memberId, pin }),
+        body: JSON.stringify({ memberId, pin, inviteKey }),
       }
     );
-    const data = (await res.json()) as {
+    const data = await readJson<{
       valid?: boolean;
       seatToken?: string;
+      expiresAt?: number;
       error?: string;
-    };
+    }>(res);
     return {
-      valid: Boolean(res.ok && data.valid),
-      seatToken: data.seatToken,
-      error: data.error,
+      valid: Boolean(res.ok && data?.valid),
+      seatToken: data?.seatToken,
+      expiresAt: data?.expiresAt,
+      error: data?.error,
     };
   } catch {
     return { valid: false, error: 'Unable to verify PIN right now.' };
   }
 }
 
-export async function resetDemoRoomRemote(): Promise<Room | null> {
+export async function logoutSeat(
+  roomId: string,
+  seatToken: string
+): Promise<void> {
   try {
-    const res = await fetch('/api/rooms/reset-demo', { method: 'POST' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { room?: Room };
-    return data.room ?? null;
+    await fetch(`/api/rooms/${encodeURIComponent(roomId)}/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seatToken }),
+    });
   } catch {
-    return null;
+    // Best-effort revoke; the token still expires on its own.
   }
 }
 
 export function subscribeToRoomSocket(
   roomId: string,
+  access: RoomAccess,
   onRoomUpdate: (room: Room) => void
 ): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -172,13 +225,21 @@ export function subscribeToRoomSocket(
   const connect = () => {
     if (closed) return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws?roomId=${encodeURIComponent(
-      roomId
-    )}`;
+    const params = new URLSearchParams({ roomId });
+    if (access.inviteKey) params.set('key', access.inviteKey);
+    if (access.seatToken) params.set('token', access.seatToken);
+    const wsUrl = `${protocol}//${window.location.host}/ws?${params.toString()}`;
     socket = new WebSocket(wsUrl);
 
     socket.onopen = () => {
-      socket?.send(JSON.stringify({ type: 'join', roomId }));
+      socket?.send(
+        JSON.stringify({
+          type: 'join',
+          roomId,
+          key: access.inviteKey,
+          token: access.seatToken,
+        })
+      );
     };
 
     socket.onmessage = (event) => {
